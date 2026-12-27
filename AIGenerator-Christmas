@@ -1,0 +1,481 @@
+
+import customtkinter as ctk
+from tkinter import filedialog
+import whisper
+import threading
+import os
+import random
+from pathlib import Path
+
+ctk.set_appearance_mode("dark")
+ctk.set_default_color_theme("blue")
+
+PLACEHOLDER_TEXT = (
+    "Exemple : Réunion technique. Vocabulaire : "
+    "Google, GitHub, Python. Prioriser la clarté du texte."
+)
+
+
+class AIGenerator(ctk.CTk):
+
+    def __init__(self):
+        super().__init__()
+
+        self.title("AI Voice Notes Pro")
+        self.geometry("950x650")
+        self.minsize(800, 600)
+
+        self.model = None
+        self.last_output_path = None
+        self.placeholder_is_active = True
+
+        # MODE NOEL
+        self.christmas_mode = False
+
+        self.colors = {
+            "normal": {
+                "background": "#1c1c1c",
+                "panel": "#292929",
+                "button": "#1f6aa5",
+                "text": "#ffffff",
+                "accent": "#3498db"
+            },
+            "christmas": {
+                "background": "#10251c",
+                "panel": "#173b2b",
+                "button": "#b22222",
+                "text": "#ffffff",
+                "accent": "#228b22"
+            }
+        }
+
+        self.configure(fg_color=self.colors["normal"]["background"])
+
+        self.grid_columnconfigure(1, weight=1)
+        self.grid_rowconfigure(0, weight=1)
+
+        # PANNEAU LATERAL
+        self.sidebar = ctk.CTkFrame(
+            self, width=220, corner_radius=0
+        )
+        self.sidebar.grid(row=0, column=0, sticky="nsew")
+
+        self.hist_label = ctk.CTkLabel(
+            self.sidebar,
+            text="Historique",
+            font=("Roboto", 18, "bold")
+        )
+        self.hist_label.pack(pady=20, padx=10)
+
+        self.hist_list = ctk.CTkTextbox(
+            self.sidebar, width=190,
+            font=("Roboto", 11)
+        )
+        self.hist_list.pack(
+            pady=10, padx=10,
+            fill="both", expand=True
+        )
+        self.hist_list.configure(state="disabled")
+
+        # CONTENU PRINCIPAL
+        self.main_frame = ctk.CTkFrame(
+            self, corner_radius=15
+        )
+        self.main_frame.grid(
+            row=0, column=1,
+            padx=20, pady=20,
+            sticky="nsew"
+        )
+
+        self.label_title = ctk.CTkLabel(
+            self.main_frame,
+            text="AI Notes Generator",
+            font=("Roboto", 28, "bold")
+        )
+        self.label_title.pack(pady=15)
+
+        # BOUTON MODE NOEL
+        self.btn_christmas = ctk.CTkButton(
+            self.main_frame,
+            text="🎄 Activer le mode Noël",
+            command=self.toggle_christmas,
+            fg_color="#b22222",
+            hover_color="#8b0000"
+        )
+        self.btn_christmas.pack(pady=5)
+
+        # FLOCONS
+        self.snow_label = ctk.CTkLabel(
+            self.main_frame,
+            text="",
+            font=("Arial", 20)
+        )
+        self.snow_label.pack()
+
+        # PARAMETRES
+        self.settings_frame = ctk.CTkFrame(
+            self.main_frame,
+            fg_color="transparent"
+        )
+        self.settings_frame.pack(
+            pady=10, padx=20, fill="x"
+        )
+
+        self.lang_label = ctk.CTkLabel(
+            self.settings_frame,
+            text="Langue source :",
+            font=("Roboto", 13)
+        )
+        self.lang_label.grid(
+            row=0, column=0, padx=10,
+            sticky="w"
+        )
+
+        self.lang_choice = ctk.CTkComboBox(
+            self.settings_frame,
+            width=160,
+            values=[
+                "Détection Auto",
+                "Français",
+                "English",
+                "Español"
+            ]
+        )
+        self.lang_choice.grid(row=0, column=1, padx=10)
+        self.lang_choice.set("Détection Auto")
+
+        self.prompt_label = ctk.CTkLabel(
+            self.main_frame,
+            text="Contexte de la transcription :",
+            font=("Roboto", 13, "bold")
+        )
+        self.prompt_label.pack(
+            pady=(20, 0), padx=40, anchor="w"
+        )
+
+        self.prompt_entry = ctk.CTkTextbox(
+            self.main_frame,
+            height=100,
+            width=500,
+            font=("Roboto", 12)
+        )
+        self.prompt_entry.pack(pady=10)
+
+        self.prompt_entry.insert(
+            "0.0", PLACEHOLDER_TEXT
+        )
+        self.prompt_entry.configure(text_color="#777")
+
+        self.prompt_entry.bind(
+            "<FocusIn>", self.handle_focus_in
+        )
+        self.prompt_entry.bind(
+            "<FocusOut>", self.handle_focus_out
+        )
+
+        # BOUTONS
+        self.btn_select = ctk.CTkButton(
+            self.main_frame,
+            text="Sélectionner un fichier et transcrire",
+            command=self.start_process,
+            height=45,
+            font=("Roboto", 16, "bold")
+        )
+        self.btn_select.pack(pady=15)
+
+        self.btn_view = ctk.CTkButton(
+            self.main_frame,
+            text="🎁 Ouvrir le document",
+            command=self.open_last_file,
+            fg_color="#27ae60"
+        )
+
+        # JOURNAL
+        self.log_view = ctk.CTkTextbox(
+            self.main_frame,
+            width=550,
+            height=130,
+            font=("Consolas", 11)
+        )
+        self.log_view.pack(pady=15)
+        self.log_event("Application prête.")
+
+        self.progress_bar = ctk.CTkProgressBar(
+            self.main_frame, width=500
+        )
+        self.progress_bar.set(0)
+        self.progress_bar.pack(pady=10)
+
+        # Animation de neige
+        self.snowflakes = []
+        self.animate_snow()
+
+    def toggle_christmas(self):
+
+        self.christmas_mode = not self.christmas_mode
+
+        theme = (
+            self.colors["christmas"]
+            if self.christmas_mode
+            else self.colors["normal"]
+        )
+
+        self.configure(fg_color=theme["background"])
+        self.sidebar.configure(fg_color=theme["panel"])
+        self.main_frame.configure(fg_color=theme["panel"])
+
+        self.label_title.configure(
+            text=(
+                "🎄 AI Christmas Notes 🎄"
+                if self.christmas_mode
+                else "AI Notes Generator"
+            ),
+            text_color=theme["text"]
+        )
+
+        self.btn_christmas.configure(
+            text=(
+                "☀️ Désactiver le mode Noël"
+                if self.christmas_mode
+                else "🎄 Activer le mode Noël"
+            ),
+            fg_color=(
+                "#228b22"
+                if self.christmas_mode
+                else "#b22222"
+            )
+        )
+
+        self.btn_select.configure(
+            fg_color=theme["button"],
+            hover_color=theme["accent"]
+        )
+
+        self.progress_bar.configure(
+            progress_color=theme["accent"]
+        )
+
+        self.snow_label.configure(
+            text_color="#ffffff"
+            if self.christmas_mode
+            else theme["text"]
+        )
+
+        self.log_event(
+            "🎅 Mode Noël activé !"
+            if self.christmas_mode
+            else "Mode classique activé."
+        )
+
+ 
+
+    def animate_snow(self):
+
+        if self.christmas_mode:
+
+            flakes = ["❄", "❅", "✻", "❆"]
+
+            self.snow_label.configure(
+                text="   ".join(
+                    random.choice(flakes)
+                    for _ in range(8)
+                )
+            )
+
+        else:
+            self.snow_label.configure(text="")
+
+        self.after(700, self.animate_snow)
+
+
+    def handle_focus_in(self, event):
+
+        if self.placeholder_is_active:
+            self.prompt_entry.delete("0.0", "end")
+            self.prompt_entry.configure(text_color="#eee")
+            self.placeholder_is_active = False
+
+    def handle_focus_out(self, event):
+
+        if self.prompt_entry.get("0.0", "end").strip() == "":
+            self.prompt_entry.insert("0.0", PLACEHOLDER_TEXT)
+            self.prompt_entry.configure(text_color="#777")
+            self.placeholder_is_active = True
+
+  
+    def log_event(self, message):
+
+        self.log_view.configure(state="normal")
+        self.log_view.insert("end", f"> {message}\n")
+        self.log_view.see("end")
+        self.log_view.configure(state="disabled")
+
+
+    def start_process(self):
+
+        file_path = filedialog.askopenfilename(
+            filetypes=[
+                ("Audio files", "*.mp3 *.wav *.m4a")
+            ]
+        )
+
+        if file_path:
+            self.btn_view.pack_forget()
+
+            self.btn_select.configure(state="disabled")
+
+            threading.Thread(
+                target=self.run_transcription,
+                args=(file_path,),
+                daemon=True
+            ).start()
+
+    def run_transcription(self, path):
+
+        try:
+
+            self.after(0, lambda: self.progress_bar.set(0.2))
+
+            selected_lang = self.lang_choice.get()
+
+            lang_codes = {
+                "Français": "fr",
+                "English": "en",
+                "Español": "es"
+            }
+
+            lang_code = lang_codes.get(selected_lang)
+
+            input_prompt = (
+                ""
+                if self.placeholder_is_active
+                else self.prompt_entry.get(
+                    "0.0", "end"
+                ).strip()
+            )
+
+            if not self.model:
+
+                self.after(
+                    0,
+                    lambda: self.log_event(
+                        "Chargement du modèle Whisper..."
+                    )
+                )
+
+                self.model = whisper.load_model("base")
+
+            self.after(
+                0,
+                lambda: self.log_event(
+                    f"Traitement : {os.path.basename(path)}"
+                )
+            )
+
+            self.after(
+                0,
+                lambda: self.progress_bar.set(0.5)
+            )
+
+            result = self.model.transcribe(
+                path,
+                language=lang_code,
+                initial_prompt=input_prompt
+            )
+
+            output_filename = (
+                Path(path).stem + "_Notes.md"
+            )
+
+            with open(
+                output_filename,
+                "w",
+                encoding="utf-8"
+            ) as f:
+
+                title = (
+                    "🎄 Compte-rendu de Noël"
+                    if self.christmas_mode
+                    else "Compte-rendu"
+                )
+
+                f.write(
+                    f"# {title} : "
+                    f"{os.path.basename(path)}\n\n"
+                    f"{result['text']}"
+                )
+
+            self.last_output_path = output_filename
+
+            self.after(
+                0,
+                lambda: self.progress_bar.set(1.0)
+            )
+
+            self.after(
+                0,
+                lambda: self.log_event(
+                    f"Transcription terminée : {output_filename}"
+                )
+            )
+
+            self.after(
+                0,
+                self.update_history,
+                output_filename
+            )
+
+        except Exception as error:
+
+            self.after(
+                0,
+                lambda: self.log_event(
+                    f"Erreur système : {str(error)}"
+                )
+            )
+
+        finally:
+
+            self.after(
+                0,
+                lambda: self.btn_select.configure(
+                    state="normal"
+                )
+            )
+
+
+    def update_history(self, filename):
+
+        self.hist_list.configure(state="normal")
+        self.hist_list.insert(
+            "0.0", f"🎁 {filename}\n"
+        )
+        self.hist_list.configure(state="disabled")
+
+        self.btn_view.pack(pady=10)
+
+  
+    def open_last_file(self):
+
+        if self.last_output_path:
+
+            if os.name == "nt":
+                os.startfile(self.last_output_path)
+            else:
+                import subprocess
+                import sys
+
+                if sys.platform == "darwin":
+                    subprocess.Popen(
+                        ["open", self.last_output_path]
+                    )
+                else:
+                    subprocess.Popen(
+                        ["xdg-open", self.last_output_path]
+                    )
+
+
+if __name__ == "__main__":
+
+    app = AIGenerator()
+    app.mainloop()
